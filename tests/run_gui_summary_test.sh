@@ -40,6 +40,24 @@ node_summarize \
   "$tmp/js-voice.txt"
 diff -u "$tmp/py-voice.txt" "$tmp/js-voice.txt"
 
+echo "=== JS vs Python depth 2 ==="
+python3 "$ROOT/glc_graph_summary.py" summarize \
+  --request "$ROOT/tests/fixtures/summary_depth2_request.json" \
+  --response "$ROOT/tests/fixtures/summary_depth2_response.json" \
+  --out "$tmp/py-depth2.txt"
+node_summarize \
+  "$ROOT/tests/fixtures/summary_depth2_request.json" \
+  "$ROOT/tests/fixtures/summary_depth2_response.json" \
+  "$tmp/js-depth2.txt"
+diff -u "$tmp/py-depth2.txt" "$tmp/js-depth2.txt"
+grep -q "Depth: 2." "$tmp/js-depth2.txt"
+grep -q "Depth 2: 2 nodes." "$tmp/js-depth2.txt"
+grep -q "201100000004 is linked to 201100000003 (3 times) and 201100000002." "$tmp/js-depth2.txt"
+if grep -q "followed up" "$tmp/js-depth2.txt"; then
+  echo "depth wording should state the depth number" >&2
+  exit 1
+fi
+
 echo "=== JS vs Python user-owns (real GLC shape) ==="
 python3 "$ROOT/glc_graph_summary.py" summarize \
   --request "$ROOT/tests/fixtures/summary_user_owns_request.json" \
@@ -229,7 +247,7 @@ node -e '
   console.log("xhr_body_ok");
 ' "$ROOT/custom-glc-summary.js"
 
-echo "=== fold long lists behind and N more ==="
+echo "=== fold long lists behind see more ==="
 node -e '
   const api = require(process.argv[1]);
   if (api.PREVIEW_LIMIT !== 20) throw new Error("preview limit should be 20");
@@ -244,7 +262,7 @@ node -e '
   const values = "Values: " + items.join(", ") + ".";
   const html = api.foldReportHtml(values);
   if (html.indexOf("glc-more") < 0) throw new Error("25 values should fold: " + html);
-  if (html.indexOf("and 5 more") < 0) throw new Error("should say and 5 more: " + html);
+  if (html.indexOf("see more") < 0) throw new Error("should say see more: " + html);
   if (html.indexOf("plan-0") < 0 || html.indexOf("plan-19") < 0) {
     throw new Error("first 20 values should stay visible: " + html);
   }
@@ -259,24 +277,68 @@ node -e '
     lines.push("The starting number 201" + i + " is linked to ADELY" + i + ".");
   }
   const lineHtml = api.foldReportHtml(lines.join("\n"));
-  if (lineHtml.indexOf("and 2 more") < 0) throw new Error("22 detail lines should fold: " + lineHtml);
+  if (lineHtml.indexOf("see more") < 0) throw new Error("22 detail lines should fold: " + lineHtml);
   if (lineHtml.indexOf("glc-fold-block") < 0) throw new Error("detail lines should use block fold");
 
   const names = [];
   for (let i = 0; i < 21; i++) names.push("USER" + i);
   const nodeLine = "There are 21 User nodes (" + names.join(", ") + "); none of them were in the starting list.";
   const nodeHtml = api.foldReportHtml(nodeLine);
-  if (nodeHtml.indexOf("and 1 more") < 0) throw new Error("21 node names should fold: " + nodeHtml);
+  if (nodeHtml.indexOf("see more") < 0) throw new Error("21 node names should fold: " + nodeHtml);
 
   const isolated = [];
   for (let i = 0; i < 21; i++) isolated.push("2010000000" + i);
   const isoLine = "Starting numbers with no link of this kind: " + isolated.join(", ") + ".";
   const isoHtml = api.foldReportHtml(isoLine);
-  if (isoHtml.indexOf("and 1 more") < 0) throw new Error("isolated list should fold: " + isoHtml);
+  if (isoHtml.indexOf("see more") < 0) throw new Error("isolated list should fold: " + isoHtml);
 
   const escaped = api.foldReportHtml("Values: 1 <script>alert(1)</script>.");
   if (escaped.indexOf("<script>") >= 0) throw new Error("must escape script tags");
   if (escaped.indexOf("&lt;script&gt;") < 0) throw new Error("script should be escaped: " + escaped);
+  const longNames = [];
+  for (let i = 0; i < 25; i++) longNames.push("2011000000" + i);
+  const linked = "201100000099 is linked to " + longNames.join(", ") + ".";
+  const linkedHtml = api.foldReportHtml(linked);
+  if (linkedHtml.indexOf("see more") < 0) throw new Error("long shared-node list should fold: " + linkedHtml);
+  if (linkedHtml.indexOf("20110000000") < 0 || linkedHtml.indexOf("201100000024") < 0) {
+    throw new Error("shared-node fold should keep the hidden names: " + linkedHtml);
+  }
+
+  if (!api.isExpandUrl("https://fmswebserver/graphviewer/service/search/expand")) {
+    throw new Error("expand endpoint should be detected");
+  }
+  if (!api.isExpandUrl("/graphviewer/service/search/expandSharedLinks")) {
+    throw new Error("expand shared links endpoint should be detected");
+  }
+  if (api.isExpandUrl("/graphviewer/service/search/searchByNodes")) {
+    throw new Error("searchByNodes must not be treated as expand");
+  }
+  const expandReq = api.parseRequestBody(
+    "graphDepth=1&nodesToSearch=" +
+      encodeURIComponent(JSON.stringify([{ id: 1, nodeType: 1, nodes: "201096847137", text: "MSISDN" }])) +
+      "&onlySharedNodes=false&dateFrom=2026%2F11%2F15+00%3A00%3A00&dateTo=2026%2F11%2F27+23%3A59%3A59"
+  );
+  if (!expandReq.nodes || expandReq.nodes[0].nodes !== "201096847137") {
+    throw new Error("expand nodesToSearch not parsed: " + JSON.stringify(expandReq));
+  }
+  if (String(expandReq.graphDepth) !== "1") throw new Error("expand depth not parsed");
+  if (api.isSharedExpand("/graphviewer/service/search/expand", expandReq)) {
+    throw new Error("onlySharedNodes false is an expand-node request");
+  }
+  const sharedReq = api.parseRequestBody("onlySharedNodes=true&graphDepth=1&nodesToSearch=" +
+    encodeURIComponent(JSON.stringify([{ id: 1, nodeType: 1, nodes: "201096847137", text: "MSISDN" }])));
+  if (!api.isSharedExpand("/graphviewer/service/search/expand", sharedReq)) {
+    throw new Error("onlySharedNodes true should be shared links");
+  }
+  const nodeTitle = api.expandTabTitle(expandReq, "/graphviewer/service/search/expand", []);
+  if (nodeTitle !== "Expand 201096847137") throw new Error("expand tab title: " + nodeTitle);
+  const sharedTitle = api.expandTabTitle(sharedReq, "/graphviewer/service/search/expand", []);
+  if (sharedTitle !== "Shared links 201096847137") throw new Error("shared tab title: " + sharedTitle);
+  const second = api.expandTabTitle(expandReq, "/graphviewer/service/search/expand", [nodeTitle]);
+  if (second !== "Expand 201096847137 (2)") throw new Error("second expand tab title: " + second);
+  if (api.buildSummary(expandReq, { responseCode: 0, vertices: [], edges: [] }).indexOf("Depth: 1.") < 0) {
+    throw new Error("depth should be stated as a number");
+  }
   console.log("fold_report_ok");
 ' "$ROOT/custom-glc-summary.js"
 

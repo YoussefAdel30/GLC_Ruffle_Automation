@@ -1,0 +1,52 @@
+{
+  "responseCode": 0,
+  "vertices": [
+    {"nodeName": "201100000001", "nodeTypeId": 1, "root": true, "highlight": true, "nodeType": {"nodeTypeId": 1, "nodeTypeName": "MSISDN"}},
+    {"nodeName": "201100000002", "nodeTypeId": 1, "nodeType": {"nodeTypeId": 1, "nodeTypeName": "MSISDN"}},
+    {"nodeName": "201100000003", "nodeTypeId": 1, "nodeType": {"nodeTypeId": 1, "nodeTypeName": "MSISDN"}},
+    {"nodeName": "201100000004", "nodeTypeId": 1, "nodeType": {"nodeTypeId": 1, "nodeTypeName": "MSISDN"}},
+    {"nodeName": "201100000005", "nodeTypeId": 1, "nodeType": {"nodeTypeId": 1, "nodeTypeName": "MSISDN"}}
+  ],
+  "edges": [
+    {
+      "direction": 1,
+      "linkTypeID": 8,
+      "linkType": {"linkTypeId": 8, "linkTypeName": "Voice Call", "alias": "Voice Call"},
+      "edgeInfo": {"totalCount": 2, "label": "Voice Call"},
+      "nodeA": {"nodeName": "201100000001", "nodeTypeId": 1},
+      "nodeB": {"nodeName": "201100000002", "nodeTypeId": 1}
+    },
+    {
+      "direction": 1,
+      "linkTypeID": 8,
+      "linkType": {"linkTypeId": 8, "linkTypeName": "Voice Call", "alias": "Voice Call"},
+      "edgeInfo": {"totalCount": 4, "label": "Voice Call"},
+      "nodeA": {"nodeName": "201100000001", "nodeTypeId": 1},
+      "nodeB": {"nodeName": "201100000003", "nodeTypeId": 1}
+    },
+    {
+      "direction": 1,
+      "linkTypeID": 8,
+      "linkType": {"linkTypeId": 8, "linkTypeName": "Voice Call", "alias": "Voice Call"},
+      "edgeInfo": {"totalCount": 1, "label": "Voice Call"},
+      "nodeA": {"nodeName": "201100000002", "nodeTypeId": 1},
+      "nodeB": {"nodeName": "201100000004", "nodeTypeId": 1}
+    },
+    {
+      "direction": 1,
+      "linkTypeID": 8,
+      "linkType": {"linkTypeId": 8, "linkTypeName": "Voice Call", "alias": "Voice Call"},
+      "edgeInfo": {"totalCount": 3, "label": "Voice Call"},
+      "nodeA": {"nodeName": "201100000003", "nodeTypeId": 1},
+      "nodeB": {"nodeName": "201100000004", "nodeTypeId": 1}
+    },
+    {
+      "direction": 1,
+      "linkTypeID": 8,
+      "linkType": {"linkTypeId": 8, "linkTypeName": "Voice Call", "alias": "Voice Call"},
+      "edgeInfo": {"totalCount": 1, "label": "Voice Call"},
+      "nodeA": {"nodeName": "201100000002", "nodeTypeId": 1},
+      "nodeB": {"nodeName": "201100000005", "nodeTypeId": 1}
+    }
+  ]
+}

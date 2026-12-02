@@ -4,6 +4,10 @@
  * Same injection style as custom-delete.js. No Python, no files, no extra login.
  * Hooks the real Ok button (capture phase) so a normal search also captures
  * the searchByNodes response and shows the business report in a dock.
+ * Listens for /search/expand as well (expand node and expand shared links).
+ * Each expand adds a tab. A new Ok search clears those tabs.
+ * The hook only observes responses. It does not cancel, rewrite, or block
+ * the link-analysis page.
  *
  * Install (extracted webgui.war / @app):
  *   1. Copy this file to:  webgui/@app/custom-glc-summary.js
@@ -591,6 +595,171 @@
     return lines;
   }
 
+  function nodeKey(name, typeId) {
+    return String(typeId) + "\0" + String(name || "");
+  }
+
+  function adjacency(kindEdges) {
+    var nodes = {};
+    var counts = {};
+    function touch(name, typeId) {
+      var key = nodeKey(name, typeId);
+      if (!nodes[key]) nodes[key] = { name: name, typeId: typeId, neighbors: {} };
+      return key;
+    }
+    for (var i = 0; i < kindEdges.length; i++) {
+      var parts = directedNames(kindEdges[i]);
+      if (!parts[0] || !parts[1]) continue;
+      var ka = touch(parts[0], parts[2]);
+      var kb = touch(parts[1], parts[3]);
+      if (ka === kb) continue;
+      nodes[ka].neighbors[kb] = 1;
+      nodes[kb].neighbors[ka] = 1;
+      var und = ka < kb ? ka + "\u0001" + kb : kb + "\u0001" + ka;
+      counts[und] = (counts[und] || 0) + edgeCount(kindEdges[i]);
+    }
+    return { nodes: nodes, counts: counts };
+  }
+
+  function pairCount(counts, ka, kb) {
+    var und = ka < kb ? ka + "\u0001" + kb : kb + "\u0001" + ka;
+    return counts[und] || 0;
+  }
+
+  function linkPhrase(label, count) {
+    if (count > 1) return label + " (" + count + " times)";
+    return label;
+  }
+
+  function reachLines(data, inputNames) {
+    var built = adjacency(edges(data));
+    var nodes = built.nodes;
+    var verts = vertices(data);
+    var i;
+    for (i = 0; i < verts.length; i++) {
+      var name = nodeName(verts[i]);
+      var key = nodeKey(name, nodeTypeId(verts[i]));
+      if (!nodes[key]) nodes[key] = { name: name, typeId: nodeTypeId(verts[i]), neighbors: {} };
+    }
+    var depth = {};
+    var queue = [];
+    for (var seed in nodes) {
+      if (!Object.prototype.hasOwnProperty.call(nodes, seed)) continue;
+      if (inputNames[nodes[seed].name]) {
+        depth[seed] = 0;
+        queue.push(seed);
+      }
+    }
+    var qh = 0;
+    while (qh < queue.length) {
+      var cur = queue[qh++];
+      var nbs = nodes[cur].neighbors;
+      for (var nb in nbs) {
+        if (!Object.prototype.hasOwnProperty.call(nbs, nb)) continue;
+        if (depth[nb] === undefined) {
+          depth[nb] = depth[cur] + 1;
+          queue.push(nb);
+        }
+      }
+    }
+    var depthCounts = {};
+    var total = 0;
+    var reached = 0;
+    for (var k in nodes) {
+      if (!Object.prototype.hasOwnProperty.call(nodes, k)) continue;
+      total++;
+      if (depth[k] === undefined) continue;
+      reached++;
+      var bucket = String(depth[k]);
+      depthCounts[bucket] = (depthCounts[bucket] || 0) + 1;
+    }
+    if (!total) return [];
+    var lines = ["How far the links reach"];
+    var depths = [];
+    for (var dkey in depthCounts) {
+      if (Object.prototype.hasOwnProperty.call(depthCounts, dkey)) depths.push(dkey);
+    }
+    depths.sort(function (a, b) {
+      return toInt(a, 0) - toInt(b, 0);
+    });
+    for (i = 0; i < depths.length; i++) {
+      var depthN = toInt(depths[i], 0);
+      var n = depthCounts[depths[i]];
+      var word = n === 1 ? "node" : "nodes";
+      if (depthN === 0) lines.push("Depth 0, the starting list: " + n + " " + word + ".");
+      else lines.push("Depth " + depthN + ": " + n + " " + word + ".");
+    }
+    var unreached = total - reached;
+    if (unreached) {
+      var uword = unreached === 1 ? "node" : "nodes";
+      var verb = unreached === 1 ? "has" : "have";
+      lines.push(unreached + " " + uword + " " + verb + " no path back to the starting list.");
+    }
+    return lines;
+  }
+
+  function wholeGraphLines(kindEdges) {
+    var built = adjacency(kindEdges);
+    var nodes = built.nodes;
+    var shared = [];
+    var leaves = [];
+    for (var key in nodes) {
+      if (!Object.prototype.hasOwnProperty.call(nodes, key)) continue;
+      var node = nodes[key];
+      var nbs = [];
+      for (var nb in node.neighbors) {
+        if (!Object.prototype.hasOwnProperty.call(node.neighbors, nb)) continue;
+        nbs.push({
+          label: displayValue(nodes[nb].name),
+          count: pairCount(built.counts, key, nb)
+        });
+      }
+      nbs.sort(function (a, b) {
+        if (b.count !== a.count) return b.count - a.count;
+        if (a.label < b.label) return -1;
+        if (a.label > b.label) return 1;
+        return 0;
+      });
+      var label = displayValue(node.name);
+      if (nbs.length >= 2) {
+        var parts = [];
+        for (var i = 0; i < nbs.length; i++) parts.push(linkPhrase(nbs[i].label, nbs[i].count));
+        shared.push({
+          n: nbs.length,
+          label: label,
+          line: label + " is linked to " + joinAnd(parts) + "."
+        });
+      } else if (nbs.length === 1) {
+        leaves.push({
+          label: label,
+          line: label + " is linked only to " + linkPhrase(nbs[0].label, nbs[0].count) + "."
+        });
+      }
+    }
+    shared.sort(function (a, b) {
+      if (b.n !== a.n) return b.n - a.n;
+      if (a.label < b.label) return -1;
+      if (a.label > b.label) return 1;
+      return 0;
+    });
+    leaves.sort(function (a, b) {
+      if (a.label < b.label) return -1;
+      if (a.label > b.label) return 1;
+      return 0;
+    });
+    if (!shared.length && !leaves.length) return [];
+    var lines = ["Across the whole graph, including nodes that were not in the starting list:"];
+    if (shared.length) {
+      lines.push("Shared nodes anywhere in this graph:");
+      for (var s = 0; s < shared.length; s++) lines.push(shared[s].line);
+    }
+    if (leaves.length) {
+      lines.push("Nodes linked to only one other node:");
+      for (var L = 0; L < leaves.length; L++) lines.push(leaves[L].line);
+    }
+    return lines;
+  }
+
   function buildSummary(req, data, topN) {
     req = req || {};
     data = data || {};
@@ -631,8 +800,7 @@
     }
     if (dateFrom || dateTo) openBits.push("from " + dateFrom + " to " + dateTo);
     var opener = openBits.join(" ") + ".";
-    if (depthN === 1) opener += " It only followed direct links (one step from the starting list).";
-    else if (depthN) opener += " It followed up to " + depthN + " steps from the starting list.";
+    if (depthN) opener += " Depth: " + depthN + ".";
     lines.push(opener);
 
     var code = data.responseCode;
@@ -698,6 +866,12 @@
       }
     }
 
+    var reached = reachLines(data, inputNames);
+    if (reached.length) {
+      lines.push("");
+      lines = lines.concat(reached);
+    }
+
     var edgeGroups = groupEdges(data);
     lines.push("");
     lines.push("How they are linked");
@@ -721,6 +895,11 @@
       if (kind === "value") lines = lines.concat(summarizeValueLink(grp.edges, inputNames));
       else if (kind === "peer") lines = lines.concat(summarizePeerLink(grp.edges, inputNames, title));
       else lines = lines.concat(summarizeIdentityLink(grp.edges, inputNames));
+      var whole = wholeGraphLines(grp.edges);
+      if (whole.length) {
+        lines.push("");
+        lines = lines.concat(whole);
+      }
     }
 
     return lines.join("\n") + "\n";
@@ -1079,6 +1258,7 @@
     else if (key === "dateTo") req.dateTo = value;
     else if (key === "linkTypeCat") req.linkTypeCat = value;
     else if (key === "dispTypes") req.dispTypes = value;
+    else if (key === "onlySharedNodes") req.onlySharedNodes = value;
   }
 
   function applyRequestObject(req, obj) {
@@ -1089,6 +1269,7 @@
     applyPair(req, "dateTo", obj.dateTo);
     applyPair(req, "linkTypeCat", obj.linkTypeCat);
     applyPair(req, "dispTypes", obj.dispTypes);
+    applyPair(req, "onlySharedNodes", obj.onlySharedNodes);
   }
 
   function parseRequestBody(body) {
@@ -1138,6 +1319,46 @@
     return String(url || "").indexOf(SEARCH_MARK) >= 0;
   }
 
+  function isExpandUrl(url) {
+    var text = String(url || "").toLowerCase();
+    if (text.indexOf("searchbynodes") >= 0) return false;
+    return (
+      /(?:^|\/)expand(?:node|shared(?:links|nodes)?)?\/?(?:\?|#|$)/.test(text) ||
+      /(?:^|\/)sharedlinks\/?(?:\?|#|$)/.test(text)
+    );
+  }
+
+  function isSharedExpand(url, req) {
+    var text = String(url || "").toLowerCase();
+    if (text.indexOf("shared") >= 0) return true;
+    var flag = req && req.onlySharedNodes;
+    return flag === true || flag === "true" || flag === "1";
+  }
+
+  function expandTabTitle(req, url, existingTitles) {
+    var names = [];
+    var groups = requestInputs(req);
+    var g;
+    var i;
+    for (g = 0; g < groups.length; g++) {
+      var vals = groups[g].values || [];
+      for (i = 0; i < vals.length; i++) names.push(vals[i]);
+    }
+    var base = isSharedExpand(url, req) ? "Shared links" : "Expand";
+    if (names.length === 1) base += " " + names[0];
+    else if (names.length > 1) base += " (" + names.length + " nodes)";
+    var title = base;
+    var seen = {};
+    existingTitles = existingTitles || [];
+    for (i = 0; i < existingTitles.length; i++) seen[existingTitles[i]] = 1;
+    var n = 2;
+    while (seen[title]) {
+      title = base + " (" + n + ")";
+      n++;
+    }
+    return title;
+  }
+
   function escapeHtml(text) {
     return String(text || "")
       .replace(/&/g, "&amp;")
@@ -1158,8 +1379,8 @@
     return raw.split(/,\s+(?=\d+\s)/).filter(Boolean);
   }
 
-  function moreLabel(n) {
-    return "and " + n + " more";
+  function moreLabel() {
+    return "see more";
   }
 
   function foldChunk(visibleHtml, hiddenHtml, extraCount, block) {
@@ -1229,8 +1450,20 @@
     if (/^The starting number .+ is linked to /.test(line)) return true;
     if (/ → /.test(line)) return true;
     if (/ called /.test(line) && /\.$/.test(line) && !/^These /.test(line)) return true;
+    if (/ is linked only to /.test(line)) return true;
     if (/ is linked to /.test(line) && !/^No node is /.test(line)) return true;
     return false;
+  }
+
+  function foldMiddleList(line, marker, limit) {
+    var at = line.indexOf(marker);
+    if (at < 0) return null;
+    var prefix = line.slice(0, at + marker.length);
+    var rest = line.slice(at + marker.length);
+    var hadDot = /\.$/.test(rest);
+    var folded = foldItemList(splitPrettyList(rest), limit);
+    if (!folded) return null;
+    return escapeHtml(prefix) + folded + (hadDot ? "." : "");
   }
 
   function foldLineRun(run, limit) {
@@ -1259,10 +1492,20 @@
       if (isDetailLine(line)) {
         var run = [];
         while (i < lines.length && isDetailLine(lines[i])) {
+          var mid = foldMiddleList(lines[i], " is linked to ", limit);
+          if (mid) {
+            if (run.length) {
+              html.push(foldLineRun(run, limit));
+              run = [];
+            }
+            html.push(mid);
+            i += 1;
+            continue;
+          }
           run.push(lines[i]);
           i += 1;
         }
-        html.push(foldLineRun(run, limit));
+        if (run.length) html.push(foldLineRun(run, limit));
         continue;
       }
       html.push(escapeHtml(line));
@@ -1281,6 +1524,9 @@
     graphFromCyJson: graphFromCyJson,
     readXhrBody: readXhrBody,
     isSearchUrl: isSearchUrl,
+    isExpandUrl: isExpandUrl,
+    isSharedExpand: isSharedExpand,
+    expandTabTitle: expandTabTitle,
     looksLikeGraph: looksLikeGraph,
     isEmptySearchResult: isEmptySearchResult,
     graphFingerprint: graphFingerprint,
@@ -1310,6 +1556,11 @@
   var graphSnapshot = "";
   var searchEpoch = 0;
   var captureSeq = 0;
+  var reportGeneration = 0;
+  var reportTabs = [];
+  var activeTabId = null;
+  var tabSeq = 0;
+  var inflightExpand = null;
 
   function log() {
     var args = Array.prototype.slice.call(arguments);
@@ -1423,11 +1674,18 @@
     return true;
   }
 
-  function tapObservable(obs, onNext) {
+  function tapObservable(obs, onNext, onError) {
     if (!obs || typeof obs.subscribe !== "function") return obs;
     if (obs.__glcSummaryTapped) return obs;
     obs.__glcSummaryTapped = true;
     var origSubscribe = obs.subscribe;
+    function reportError(err) {
+      try {
+        if (onError) onError(err);
+      } catch (hookErr) {
+        log("observable tap error", hookErr);
+      }
+    }
     obs.subscribe = function (observerOrNext, error, complete) {
       function notify(value) {
         try {
@@ -1444,6 +1702,7 @@
             if (observer.next) observer.next(value);
           },
           error: function (err) {
+            reportError(err);
             if (observer.error) observer.error(err);
           },
           complete: function () {
@@ -1457,7 +1716,10 @@
           notify(value);
           if (typeof observerOrNext === "function") observerOrNext(value);
         },
-        error,
+        function (err) {
+          reportError(err);
+          if (typeof error === "function") error(err);
+        },
         complete
       );
     };
@@ -1621,9 +1883,123 @@
 
   function urlFromArgs(args) {
     for (var i = 0; i < args.length; i++) {
-      if (typeof args[i] === "string" && isSearchUrl(args[i])) return args[i];
+      if (typeof args[i] === "string" && (isSearchUrl(args[i]) || isExpandUrl(args[i]))) return args[i];
     }
     return "";
+  }
+
+  function tabTitleList() {
+    var titles = [];
+    for (var i = 0; i < reportTabs.length; i++) titles.push(reportTabs[i].title);
+    return titles;
+  }
+
+  function findReportTab(id) {
+    for (var i = 0; i < reportTabs.length; i++) {
+      if (reportTabs[i].id === id) return reportTabs[i];
+    }
+    return null;
+  }
+
+  function activeReportTab() {
+    return findReportTab(activeTabId);
+  }
+
+  function resetReportTabs(seq) {
+    reportGeneration = seq;
+    reportTabs = [];
+    activeTabId = null;
+    inflightExpand = null;
+  }
+
+  function pushReportTab(title) {
+    var tab = {
+      id: "t" + ++tabSeq,
+      title: title,
+      status: "loading",
+      text: "",
+      error: false,
+      gen: reportGeneration
+    };
+    reportTabs.push(tab);
+    activeTabId = tab.id;
+    return tab;
+  }
+
+  function ensureReportGeneration() {
+    if (!reportGeneration) reportGeneration = ++captureSeq;
+    return reportGeneration;
+  }
+
+  function expandRequestKey(req, url) {
+    var nodes = "";
+    try {
+      nodes = JSON.stringify(req && req.nodes ? req.nodes : []);
+    } catch (err) {
+      nodes = "";
+    }
+    return [
+      String(url || ""),
+      nodes,
+      String(req && req.onlySharedNodes),
+      String(req && req.graphDepth),
+      String(req && req.dateFrom),
+      String(req && req.dateTo)
+    ].join("|");
+  }
+
+  function beginExpand(req, url) {
+    if (!isLinkAnalysisPage()) return null;
+    ensureReportGeneration();
+    var key = expandRequestKey(req, url);
+    var now = Date.now();
+    if (
+      inflightExpand &&
+      inflightExpand.key === key &&
+      inflightExpand.tab &&
+      inflightExpand.tab.gen === reportGeneration &&
+      inflightExpand.tab.status === "loading" &&
+      now - inflightExpand.at < 500
+    ) {
+      return inflightExpand.tab;
+    }
+    var tab = pushReportTab(expandTabTitle(req, url, tabTitleList()));
+    inflightExpand = { key: key, tab: tab, at: now };
+    showTabLoading(tab, false);
+    return tab;
+  }
+
+  function completeExpand(tab, req, raw, err) {
+    if (!tab || tab.gen !== reportGeneration || tab.status !== "loading") return;
+    if (err) {
+      finishReportTab(tab, "Could not build the expand report.\n\n" + err, true);
+      return;
+    }
+    try {
+      var data = parseGraphResponse(raw);
+      if (!data || typeof data !== "object") throw new Error("Expand response was not a graph.");
+      finishReportTab(tab, buildSummary(req || {}, data), false);
+    } catch (e) {
+      finishReportTab(
+        tab,
+        "Could not build the expand report.\n\n" + (e && e.message ? e.message : e),
+        true
+      );
+    }
+  }
+
+  function observeExpandResult(result, req, url) {
+    var tab = beginExpand(req, url);
+    if (!tab || !result) return;
+    tapObservable(
+      result,
+      function (value) {
+        completeExpand(tab, req, value, null);
+      },
+      function (err) {
+        completeExpand(tab, req, null, err && err.message ? err.message : "Expand request failed.");
+      }
+    );
   }
 
   function hookGlcComponent(cmp) {
@@ -1635,6 +2011,15 @@
         var formData = arguments[0];
         var url = urlFromArgs(arguments);
         var result = origSend.apply(this, arguments);
+        try {
+          if (isExpandUrl(url)) {
+            observeExpandResult(result, parseRequestBody(formData), url);
+            return result;
+          }
+        } catch (err) {
+          log("expand observe error", err);
+          return result;
+        }
         if (!pending) return result;
         if (url || formData) {
           var parsed = parseRequestBody(formData);
@@ -1702,8 +2087,41 @@
     if (hooksInstalled) return;
     hooksInstalled = true;
 
+    function captureExpandXhr(xhr, body) {
+      var req = parseRequestBody(body);
+      var url = xhr.__glcUrl || "";
+      var tab = beginExpand(req, url);
+      if (!tab) return;
+
+      function succeed(failed) {
+        if (xhr.readyState !== 4) return;
+        if (tab.gen !== reportGeneration || tab.status !== "loading") return;
+        if (failed || (xhr.status && xhr.status >= 400)) {
+          completeExpand(tab, req, null, "Expand request failed" + (xhr.status ? " (" + xhr.status + ")." : "."));
+          return;
+        }
+        var raw = readXhrBody(xhr);
+        if (raw == null || raw === "") {
+          completeExpand(tab, req, null, "Expand response was empty.");
+          return;
+        }
+        completeExpand(tab, req, raw, null);
+      }
+
+      xhr.addEventListener("readystatechange", function () {
+        if (xhr.readyState === 4) setTimeout(function () { succeed(false); }, 0);
+      });
+      xhr.addEventListener("load", function () {
+        setTimeout(function () { succeed(false); }, 0);
+      });
+      xhr.addEventListener("error", function () {
+        setTimeout(function () { succeed(true); }, 0);
+      });
+    }
+
     function captureFromXhr(xhr, body) {
       var url = xhr.__glcUrl || "";
+      if (isExpandUrl(url)) return;
       var searchBody = false;
       try {
         searchBody =
@@ -1759,7 +2177,8 @@
     };
     XMLHttpRequest.prototype.send = function (body) {
       try {
-        captureFromXhr(this, body);
+        if (isExpandUrl(this.__glcUrl)) captureExpandXhr(this, body);
+        else captureFromXhr(this, body);
       } catch (err) {
         log("xhr hook error", err);
       }
@@ -1771,6 +2190,40 @@
       window.fetch = function (input, init) {
         var url = typeof input === "string" ? input : (input && input.url) || "";
         var p = origFetch.apply(this, arguments);
+        try {
+          if (isExpandUrl(url)) {
+            var expandReq = parseRequestBody(init && init.body);
+            var expandTab = beginExpand(expandReq, url);
+            if (expandTab) {
+              p.then(function (res) {
+                return res
+                  .clone()
+                  .json()
+                  .catch(function () {
+                    return res.clone().text();
+                  })
+                  .then(function (body) {
+                    if (!res.ok) {
+                      completeExpand(expandTab, expandReq, null, "Expand request failed (" + res.status + ").");
+                      return;
+                    }
+                    completeExpand(expandTab, expandReq, body, null);
+                  });
+              }).catch(function (err) {
+                completeExpand(
+                  expandTab,
+                  expandReq,
+                  null,
+                  err && err.message ? err.message : "Expand request failed."
+                );
+              });
+            }
+            return p;
+          }
+        } catch (errExpand) {
+          log("expand fetch observe error", errExpand);
+          return p;
+        }
         if (pending && isSearchUrl(url)) {
           var req = parseRequestBody(init && init.body);
           lastSearchReq = req;
@@ -1872,8 +2325,13 @@
       "#glcSummaryDock .glc-copy-label{width:auto;padding:0 8px;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;}",
       "#glcSummaryDock .glc-copy-label.is-copied{color:#86efac;}",
       "#glcSummaryDock .glc-body{flex:1;min-height:0;overflow:auto;background:#0b1220;}",
-      "#glcSummaryDock.is-min .glc-body,#glcSummaryDock.is-min .glc-copy-label,#glcSummaryDock.is-min .glc-sub,#glcSummaryDock.is-min .glc-min{display:none;}",
-      "#glcSummaryDock.is-loading .glc-copy-label,#glcSummaryDock.is-loading .glc-max{display:none;}",
+      "#glcSummaryDock.is-min .glc-body,#glcSummaryDock.is-min .glc-tabs,#glcSummaryDock.is-min .glc-copy-label,#glcSummaryDock.is-min .glc-sub,#glcSummaryDock.is-min .glc-min{display:none;}",
+      "#glcSummaryDock.is-loading .glc-copy-label{display:none;}",
+      "#glcSummaryDock .glc-tabs{display:flex;gap:6px;overflow:auto;flex:0 0 auto;padding:8px 10px 0;background:#0b1220;}",
+      "#glcSummaryDock .glc-tab{appearance:none;border:0;background:rgba(148,163,184,.14);color:#dbeafe;border-radius:999px;",
+      "padding:4px 10px;font:inherit;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;max-width:200px;overflow:hidden;text-overflow:ellipsis;}",
+      "#glcSummaryDock .glc-tab.is-active{background:#1d4ed8;color:#fff;}",
+      "#glcSummaryDock .glc-tab.is-busy{box-shadow:inset 0 0 0 1px #7dd3fc;}",
       "#glcSummaryDock pre{margin:0;padding:16px 18px 20px;white-space:pre-wrap;word-break:break-word;user-select:text;",
       "font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.55;color:#dbeafe;}",
       "#glcSummaryDock .glc-more{appearance:none;border:0;background:transparent;color:#7dd3fc;cursor:pointer;",
@@ -1949,7 +2407,6 @@
     });
     dock.querySelector(".glc-max").addEventListener("click", function (e) {
       e.stopPropagation();
-      if (dock.classList.contains("is-loading")) return;
       markDockRead(dock);
       setDockMode(dock, dock.classList.contains("is-max") ? "open" : "max");
     });
@@ -1958,11 +2415,18 @@
       copyReportText(dock.__reportText || "", e.currentTarget);
     });
     dock.querySelector(".glc-head").addEventListener("click", function () {
-      if (dock.classList.contains("is-loading")) return;
-      if (dock.classList.contains("is-min")) {
-        markDockRead(dock);
-        setDockMode(dock, "open");
-      }
+      if (!dock.classList.contains("is-min")) return;
+      markDockRead(dock);
+      setDockMode(dock, "open");
+    });
+    dock.querySelector(".glc-tabs").addEventListener("click", function (e) {
+      var btn = e.target;
+      if (!btn || !btn.getAttribute) return;
+      var id = btn.getAttribute("data-tab");
+      if (!id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      selectReportTab(id);
     });
     dock.querySelector(".glc-body").addEventListener("click", function (e) {
       var btn = e.target;
@@ -1974,7 +2438,7 @@
       var open = fold.classList.toggle("is-open");
       if (rest) rest.hidden = !open;
       var n = btn.getAttribute("data-n") || "0";
-      btn.textContent = open ? "less" : moreLabel(n);
+      btn.textContent = open ? "see less" : moreLabel(n);
     });
     var handle = dock.querySelector(".glc-resize");
     handle.addEventListener("mousedown", function (e) {
@@ -2020,45 +2484,112 @@
       '<button type="button" class="glc-iconbtn glc-max" title="Maximize">□</button>' +
       '<button type="button" class="glc-iconbtn glc-close" title="Close">×</button>' +
       "</div></div>" +
+      '<div class="glc-tabs" role="tablist"></div>' +
       '<div class="glc-body"><pre></pre></div>';
     bindDockEvents(dock);
     document.body.appendChild(dock);
     return dock;
   }
 
-  function setDockLoading() {
-    var dock = getDock();
-    dock.classList.add("is-loading");
-    dock.classList.remove("has-unread", "is-error");
-    setDockMode(dock, "min");
-    dock.querySelector(".glc-title-text").textContent = "Running…";
-    dock.querySelector(".glc-sub").textContent = "Search can take 10+ minutes";
-    dock.querySelector("pre").textContent =
-      "GLC is still searching. This can take 10 minutes or more. The report will appear here when the graph is ready.";
-    dock.__reportText = "";
+  function dockIsOpen(dock) {
+    var mode = dock.getAttribute("data-mode");
+    return mode === "open" || mode === "max";
   }
 
-  function setDockReady(text, isError) {
-    var dock = getDock();
-    dock.classList.remove("is-loading");
-    if (isError) dock.classList.add("is-error");
-    else dock.classList.remove("is-error");
-    dock.classList.add("has-unread");
-    setDockMode(dock, "min");
-    dock.querySelector(".glc-title-text").textContent = "GLC network report";
-    dock.querySelector(".glc-sub").textContent = isError ? "Failed · click to open" : "Ready · click to open";
+  function renderReportTabs(dock) {
+    var bar = dock.querySelector(".glc-tabs");
+    if (!bar) return;
+    bar.textContent = "";
+    for (var i = 0; i < reportTabs.length; i++) {
+      var tab = reportTabs[i];
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className =
+        "glc-tab" +
+        (tab.id === activeTabId ? " is-active" : "") +
+        (tab.status === "loading" ? " is-busy" : "");
+      btn.title = tab.title;
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("data-tab", tab.id);
+      btn.textContent = tab.title;
+      bar.appendChild(btn);
+    }
+  }
+
+  function loadingMessage(tab) {
+    if (tab && tab.title && tab.title !== "Search") {
+      return "GLC is still expanding this graph. This can take 10 minutes or more. The report will appear here when the result is ready.";
+    }
+    return "GLC is still searching. This can take 10 minutes or more. The report will appear here when the graph is ready.";
+  }
+
+  function paintActiveTab(dock) {
+    renderReportTabs(dock);
+    var tab = activeReportTab();
     var pre = dock.querySelector("pre");
-    if (isError) pre.textContent = text;
-    else pre.innerHTML = foldReportHtml(text);
-    dock.__reportText = text;
+    var titleEl = dock.querySelector(".glc-title-text");
+    var sub = dock.querySelector(".glc-sub");
+    if (!tab) {
+      dock.classList.remove("is-loading");
+      dock.__reportText = "";
+      if (pre) pre.textContent = "";
+      return;
+    }
+    var open = dockIsOpen(dock);
+    if (tab.status === "loading") {
+      dock.classList.add("is-loading");
+      dock.classList.remove("is-error", "has-unread");
+      titleEl.textContent = tab.title === "Search" ? "Running…" : tab.title;
+      sub.textContent = "This can take 10+ minutes";
+      pre.textContent = loadingMessage(tab);
+      dock.__reportText = "";
+      return;
+    }
+    dock.classList.remove("is-loading");
+    if (tab.error) dock.classList.add("is-error");
+    else dock.classList.remove("is-error");
+    titleEl.textContent = "GLC network report";
+    sub.textContent = open ? tab.title : tab.error ? "Failed · click to open" : "Ready · click to open";
+    if (tab.error) pre.textContent = tab.text;
+    else pre.innerHTML = foldReportHtml(tab.text);
+    dock.__reportText = tab.text || "";
   }
 
-  function showReportWindow(text) {
-    setDockReady(text, false);
+  function showTabLoading(tab, forceMin) {
+    var dock = getDock();
+    if (forceMin || !dockIsOpen(dock)) setDockMode(dock, "min");
+    paintActiveTab(dock);
+  }
+
+  function finishReportTab(tab, text, isError) {
+    if (!tab || tab.gen !== reportGeneration || tab.status !== "loading") return;
+    tab.status = isError ? "error" : "ready";
+    tab.error = !!isError;
+    tab.text = text || "";
+    if (!isLinkAnalysisPage()) return;
+    var dock = document.getElementById("glcSummaryDock") || getDock();
+    var wasOpen = dockIsOpen(dock);
+    if (!wasOpen) {
+      setDockMode(dock, "min");
+      dock.classList.add("has-unread");
+    }
+    if (activeTabId !== tab.id) renderReportTabs(dock);
+    else paintActiveTab(dock);
+    if (!wasOpen) dock.classList.add("has-unread");
+  }
+
+  function selectReportTab(id) {
+    if (!findReportTab(id)) return;
+    activeTabId = id;
+    var dock = getDock();
+    markDockRead(dock);
+    paintActiveTab(dock);
   }
 
   function showModal(text) {
-    setDockReady(text, /could not|timed out|failed/i.test(String(text || "")));
+    var tab = activeReportTab();
+    var failed = /could not|timed out|failed/i.test(String(text || ""));
+    if (tab && tab.status === "loading") finishReportTab(tab, text, failed);
   }
 
   function getOkHost() {
@@ -2073,8 +2604,10 @@
 
   function startSummarizeFromOk() {
     var seq = ++captureSeq;
+    resetReportTabs(seq);
     summarizeRunning = true;
-    setDockLoading();
+    var tab = pushReportTab("Search");
+    showTabLoading(tab, true);
     installHooks();
     var cmp = findGlcComponent();
     lastGlcCmp = cmp;
@@ -2087,22 +2620,26 @@
     startHarvestLoop(cmp);
     wait
       .then(function (captured) {
-        if (seq !== captureSeq) return;
-        showModal(buildSummary(captured.req, captured.data));
+        if (seq !== reportGeneration) return;
+        finishReportTab(tab, buildSummary(captured.req, captured.data), false);
       })
       .catch(function (err) {
-        if (seq !== captureSeq) return;
+        if (seq !== reportGeneration) return;
         if (err && String(err.message || err) === "aborted") return;
-        showModal("Could not build the report.\n\n" + (err && err.message ? err.message : err));
+        finishReportTab(tab, "Could not build the report.\n\n" + (err && err.message ? err.message : err), true);
       })
       .then(function () {
-        if (seq !== captureSeq) return;
+        if (seq !== reportGeneration) return;
         summarizeRunning = false;
       });
   }
 
   function onOkCapture() {
-    startSummarizeFromOk();
+    try {
+      startSummarizeFromOk();
+    } catch (err) {
+      log("summarize start error", err);
+    }
   }
 
   function unbindOkCapture() {
@@ -2141,6 +2678,10 @@
     unbindOkCapture();
     abortPendingQuiet();
     summarizeRunning = false;
+    reportGeneration++;
+    reportTabs = [];
+    activeTabId = null;
+    inflightExpand = null;
     var leftover = document.querySelector("#glcRunAndSummarizeBtn");
     if (leftover) leftover.remove();
     var dock = document.getElementById("glcSummaryDock");
