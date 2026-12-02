@@ -42,6 +42,27 @@ cat "$tmp/voice.txt"
 grep -q "VoiceCall" "$tmp/voice.txt"
 grep -q "201111111111 called 201222222222" "$tmp/voice.txt"
 grep -q "201999999999" "$tmp/voice.txt"
+if grep -q "followed up" "$tmp/voice.txt"; then
+  echo "depth wording should state the depth number" >&2
+  exit 1
+fi
+grep -q "Depth: 1." "$tmp/voice.txt"
+
+echo "=== summarize depth-2 fixture ==="
+python3 "$ROOT/glc_graph_summary.py" summarize \
+  --request "$ROOT/tests/fixtures/summary_depth2_request.json" \
+  --response "$ROOT/tests/fixtures/summary_depth2_response.json" \
+  --out "$tmp/depth2.txt"
+cat "$tmp/depth2.txt"
+grep -q "Depth: 2." "$tmp/depth2.txt"
+grep -q "Depth 2: 2 nodes." "$tmp/depth2.txt"
+grep -q "201100000004 is linked to 201100000003 (3 times) and 201100000002." "$tmp/depth2.txt"
+grep -q "201100000005 is linked only to 201100000002." "$tmp/depth2.txt"
+grep -q "They do not share an outside number among the starting list." "$tmp/depth2.txt"
+if grep -q "followed up" "$tmp/depth2.txt"; then
+  echo "depth 2 report still describes steps instead of the depth" >&2
+  exit 1
+fi
 
 echo "=== wrapper --response path ==="
 "$ROOT/glc_graph_summary.sh" \

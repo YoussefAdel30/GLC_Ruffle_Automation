@@ -11,7 +11,7 @@ import json
 import os
 import re
 import sys
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 
 
 MSISDN_TYPE_ID = 1
@@ -521,6 +521,125 @@ def summarize_peer_link(kind_edges, input_names, title):
     return lines
 
 
+def _node_key(name, type_id):
+    return "%s\0%s" % (type_id, name or "")
+
+
+def _adjacency(kind_edges):
+    nodes = {}
+    counts = {}
+
+    def touch(name, type_id):
+        key = _node_key(name, type_id)
+        if key not in nodes:
+            nodes[key] = {"name": name, "type_id": type_id, "neighbors": set()}
+        return key
+
+    for edge in kind_edges:
+        src, dst, type_src, type_dst = directed_names(edge)
+        if not src or not dst:
+            continue
+        ka = touch(src, type_src)
+        kb = touch(dst, type_dst)
+        if ka == kb:
+            continue
+        nodes[ka]["neighbors"].add(kb)
+        nodes[kb]["neighbors"].add(ka)
+        und = ka + "\u0001" + kb if ka < kb else kb + "\u0001" + ka
+        counts[und] = counts.get(und, 0) + edge_count(edge)
+    return nodes, counts
+
+
+def _pair_count(counts, ka, kb):
+    und = ka + "\u0001" + kb if ka < kb else kb + "\u0001" + ka
+    return counts.get(und, 0)
+
+
+def _link_phrase(label, count):
+    if count > 1:
+        return "%s (%s times)" % (label, count)
+    return label
+
+
+def reach_lines(data, input_names):
+    nodes, _counts = _adjacency(edges(data))
+    for vertex in vertices(data):
+        key = _node_key(node_name(vertex), node_type_id(vertex))
+        if key not in nodes:
+            nodes[key] = {
+                "name": node_name(vertex),
+                "type_id": node_type_id(vertex),
+                "neighbors": set(),
+            }
+    depth = {}
+    queue = deque()
+    for key, node in nodes.items():
+        if node["name"] in input_names:
+            depth[key] = 0
+            queue.append(key)
+    while queue:
+        cur = queue.popleft()
+        for nb in nodes[cur]["neighbors"]:
+            if nb not in depth:
+                depth[nb] = depth[cur] + 1
+                queue.append(nb)
+    depth_counts = Counter(depth.values())
+    total = len(nodes)
+    if not total:
+        return []
+    lines = ["How far the links reach"]
+    for depth_n in sorted(depth_counts):
+        n = depth_counts[depth_n]
+        word = "node" if n == 1 else "nodes"
+        if depth_n == 0:
+            lines.append("Depth 0, the starting list: %s %s." % (n, word))
+        else:
+            lines.append("Depth %s: %s %s." % (depth_n, n, word))
+    unreached = total - len(depth)
+    if unreached:
+        word = "node" if unreached == 1 else "nodes"
+        verb = "has" if unreached == 1 else "have"
+        lines.append("%s %s %s no path back to the starting list." % (unreached, word, verb))
+    return lines
+
+
+def whole_graph_lines(kind_edges):
+    nodes, counts = _adjacency(kind_edges)
+    shared = []
+    leaves = []
+    for key, node in nodes.items():
+        neighbors = []
+        for nb in node["neighbors"]:
+            neighbors.append(
+                (
+                    display_value(nodes[nb]["name"]),
+                    _pair_count(counts, key, nb),
+                )
+            )
+        neighbors.sort(key=lambda row: (-row[1], row[0]))
+        label = display_value(node["name"])
+        if len(neighbors) >= 2:
+            parts = [_link_phrase(name, count) for name, count in neighbors]
+            shared.append((len(neighbors), label, "%s is linked to %s." % (label, join_and(parts))))
+        elif len(neighbors) == 1:
+            name, count = neighbors[0]
+            leaves.append((label, "%s is linked only to %s." % (label, _link_phrase(name, count))))
+    shared.sort(key=lambda row: (-row[0], row[1]))
+    leaves.sort(key=lambda row: row[0])
+    if not shared and not leaves:
+        return []
+    lines = ["Across the whole graph, including nodes that were not in the starting list:"]
+    if shared:
+        lines.append("Shared nodes anywhere in this graph:")
+        for _n, _label, line in shared:
+            lines.append(line)
+    if leaves:
+        lines.append("Nodes linked to only one other node:")
+        for _label, line in leaves:
+            lines.append(line)
+    return lines
+
+
 def build_summary(req, data, top_n=TOP_N_DEFAULT):
     req = req or {}
     data = data or {}
@@ -564,10 +683,8 @@ def build_summary(req, data, top_n=TOP_N_DEFAULT):
     if date_from or date_to:
         open_bits.append("from %s to %s" % (date_from, date_to))
     opener = " ".join(open_bits) + "."
-    if depth_n == 1:
-        opener += " It only followed direct links (one step from the starting list)."
-    elif depth_n:
-        opener += " It followed up to %s steps from the starting list." % depth_n
+    if depth_n:
+        opener += " Depth: %s." % depth_n
     lines.append(opener)
 
     code = data.get("responseCode")
@@ -642,6 +759,11 @@ def build_summary(req, data, top_n=TOP_N_DEFAULT):
                 % tname
             )
 
+    reached = reach_lines(data, input_names)
+    if reached:
+        lines.append("")
+        lines.extend(reached)
+
     edge_groups = group_edges(data)
     lines.append("")
     lines.append("How they are linked")
@@ -667,6 +789,10 @@ def build_summary(req, data, top_n=TOP_N_DEFAULT):
             lines.extend(summarize_peer_link(kind_edges, input_names, title))
         else:
             lines.extend(summarize_identity_link(kind_edges, input_names))
+        whole = whole_graph_lines(kind_edges)
+        if whole:
+            lines.append("")
+            lines.extend(whole)
 
     return "\n".join(lines) + "\n"
 
@@ -769,6 +895,45 @@ def _sample_voicecall():
     }
 
 
+def _sample_depth2():
+    def msisdn(name, root=False):
+        return {
+            "nodeName": name,
+            "nodeTypeId": 1,
+            "root": root,
+            "highlight": root,
+            "nodeType": {"nodeTypeId": 1, "nodeTypeName": "MSISDN"},
+        }
+
+    def call(a, b, count=1):
+        return {
+            "direction": 1,
+            "linkTypeID": 8,
+            "linkType": {"linkTypeId": 8, "linkTypeName": "Voice Call", "alias": "Voice Call"},
+            "edgeInfo": {"totalCount": count, "label": "Voice Call"},
+            "nodeA": {"nodeName": a, "nodeTypeId": 1},
+            "nodeB": {"nodeName": b, "nodeTypeId": 1},
+        }
+
+    return {
+        "responseCode": 0,
+        "vertices": [
+            msisdn("201100000001", True),
+            msisdn("201100000002"),
+            msisdn("201100000003"),
+            msisdn("201100000004"),
+            msisdn("201100000005"),
+        ],
+        "edges": [
+            call("201100000001", "201100000002", 2),
+            call("201100000001", "201100000003", 4),
+            call("201100000002", "201100000004", 1),
+            call("201100000003", "201100000004", 3),
+            call("201100000002", "201100000005", 1),
+        ],
+    }
+
+
 def cmd_selftest(_args):
     req = {
         "graphDepth": 1,
@@ -804,6 +969,26 @@ def cmd_selftest(_args):
     assert "201333333333" in vtext
     assert "Values:" not in vtext, vtext
     assert "linkTypeId" not in vtext, vtext
+    assert "Depth: 1." in vtext, vtext
+    assert "followed up" not in vtext
+    assert "direct links (one step" not in vtext
+    assert "Shared nodes anywhere in this graph:" in vtext
+    assert "201999999999 is linked to 201111111111 (5 times) and 201222222222 (2 times)." in vtext
+
+    dreq = {
+        "graphDepth": 2,
+        "dateFrom": "2026/11/15 00:00:00",
+        "dateTo": "2026/11/27 23:59:59",
+        "nodes": [{"id": "1", "nodeType": "1", "nodes": "201100000001", "text": "MSISDN"}],
+    }
+    dtext = build_summary(dreq, _sample_depth2(), top_n=8)
+    assert "Depth: 2." in dtext, dtext
+    assert "followed up" not in dtext
+    assert "It only followed" not in dtext
+    assert "Depth 2: 2 nodes." in dtext, dtext
+    assert "201100000004 is linked to 201100000003 (3 times) and 201100000002." in dtext, dtext
+    assert "201100000005 is linked only to 201100000002." in dtext, dtext
+    assert "They do not share an outside number among the starting list." in dtext, dtext
 
     assert format_period("2026%2F09%2F08%2000%3A00%3A00") == "8 Sep 2026, 00:00:00"
     assert format_period("2026/09/08 23:59:59") == "8 Sep 2026, 23:59:59"
