@@ -1,0 +1,39 @@
+Header :
+Request URL
+https://fmswebserver/graphviewer/service/search/expand
+Referrer policy
+strict-origin-when-cross-origin
+accept
+application/json, text/plain, */*
+content-type
+multipart/form-data; boundary=----WebKitFormBoundary4yJsIqjJGopPXI7j
+referer
+https://fmswebserver/erm/@app/erm/case-manager/linkanalysis
+sec-ch-ua
+"Chromium";v="158", "Not.A/Brand";v="24", "Microsoft Edge";v="158"
+sec-ch-ua-mobile
+?0
+sec-ch-ua-platform
+"Windows"
+user-agent
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0
+validitytoken
+290e9e71ad2cd421257e7bce380ed4ec
+
+request body :
+graphDepth
+1
+nodesToSearch
+[{"id":1,"nodeType":1,"nodes":"201096847137","text":"MSISDN"}]
+dispTypes
+1
+onlySharedNodes
+false
+linkTypeCat
+8
+dateFrom
+2026/11/15 00:00:00
+dateTo
+2026/11/27 23:59:59
+uID
+C32923C3-17AE-4E2C-8D1E-B5954688EA85
